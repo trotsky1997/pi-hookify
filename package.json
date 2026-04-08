@@ -1,0 +1,28 @@
+{
+  "name": "pi-hookify",
+  "version": "0.1.0",
+  "description": "Hookify-style rule enforcement for Pi using markdown rule files.",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/trotsky1997/pi-hookify.git"
+  },
+  "homepage": "https://github.com/trotsky1997/pi-hookify",
+  "bugs": {
+    "url": "https://github.com/trotsky1997/pi-hookify/issues"
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "dependencies": {
+    "pi-claude-runtime-core": "https://codeload.github.com/trotsky1997/pi-claude-runtime-core/tar.gz/refs/heads/main"
+  },
+  "peerDependencies": {
+    "@mariozechner/pi-coding-agent": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/hookify"
+    ]
+  }
+}
