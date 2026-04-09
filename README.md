@@ -1,212 +1,266 @@
 # pi-hookify
 
-Hookify-style rule enforcement for Pi using markdown rule files in `.pi/`.
+Hookify V2 for Pi.
 
-## What it does
+This package turns Pi extension hooks into declarative YAML rules stored under `.pi/`.
+Rule files are parsed from YAML and validated with Zod, so invalid `on / when / do / respond` structures fail fast with clear parse errors.
+Development is Bun-first (`bun test`, `bun run smoke`, `bun run check`), while the shipped runtime stays Node-compatible for Pi portability.
+Instead of the old `event + action + message` model, Hookify V2 uses a Pi-native rule DSL built around:
 
-- Loads rules from `.pi/hookify.*.local.md`
-- Enforces `tool`, `bash`, and `file` rules during `tool_call`
-- Enforces `prompt` rules during `input`
-- Supports `warn`, `block`, `request_approval`, `ask`, `act`, and `msg`
-- Uses the shared Claude-style ask-user bridge when available for confirmed `/hookify` authoring
-- Adds `/hookify` rule generation from short natural-language instructions
-- Adds `/hookify:list` and `/hookify:configure`
+- `on` - which Pi hook to subscribe to
+- `when` - predicates over normalized event fields
+- `do` - side effects such as notify, ask, approval, shell execution, and custom messages
+- `respond` - event-specific return data used to transform or intercept the hook
 
-## Rule format
+## Rule files
 
-The package keeps the Claude Code hookify markdown format where practical, but stores project rules under `.pi/`. Legacy `.claude/` rule files are still read for compatibility.
+Store rules in:
 
-```md
----
-name: block-dangerous-rm
-enabled: true
-event: bash
-pattern: rm\s+-rf
-action: block
----
-
-Dangerous command detected.
-```
-
-Advanced rules can use `conditions` with fields like `command`, `file_path`, `new_text`, `user_prompt`, `tool_name`, and `tool_input_json`. Generic `tool` rules also get top-level tool arguments as fields when they are scalar values, plus `<field>_json` for object or array inputs.
-
-Example `tool` rule:
-
-```md
----
-name: warn-on-read-package-json
-enabled: true
-event: tool
-tool_matcher: read
-pattern: package\.json
-action: warn
----
-
-Reading package.json - double-check that this is the file you want.
-```
-
-## Actions
-
-### `warn`
-
-Shows a notification and lets the original action continue.
-
-### `block`
-
-Stops the original action immediately.
-
-### `request_approval`
-
-Prompts the user with `Yes`, `No`, `Always approve`, and `Always deny`.
-Remembered choices are stored per rule file in session state.
-
-Supported frontmatter:
-
-- `approval_title`
-- `approval_message`
-- `approval_remember` default `true`
+- `.pi/hookify.<name>.local.yaml`
 
 Example:
 
-```md
----
-name: approve-rm
+```yaml
+name: quick-rewrite
 enabled: true
-event: bash
-pattern: rm\s+-rf
-action: request_approval
-approval_title: Approve dangerous delete?
-approval_message: You are about to run `{{command}}`.
----
+priority: 100
+on:
+  event: input
+when:
+  field: input.text
+  op: starts_with
+  value: "?quick "
+do:
+  - kind: notify
+    level: info
+    text: Rewriting quick prompt
+respond:
+  action: transform
+  textTemplate: "Respond briefly: {{input.text}}"
+```
 
-Dangerous command detected.
+## Supported events in the first V2 wave
+
+- `input`
+- `tool_call`
+- `tool_result`
+- `before_agent_start`
+- `context`
+- `user_bash`
+
+Hookify also accepts observe-only Pi lifecycle hooks for side-effect rules, including:
+
+- `session_start`
+- `session_shutdown`
+- `agent_start`
+- `agent_end`
+- `turn_start`
+- `turn_end`
+- `message_start`
+- `message_update`
+- `message_end`
+- `tool_execution_start`
+- `tool_execution_update`
+- `tool_execution_end`
+- `model_select`
+- `before_provider_request`
+- `resources_discover`
+- `session_compact`
+- `session_tree`
+- `session_before_switch`
+- `session_before_fork`
+- `session_before_compact`
+- `session_before_tree`
+
+Some of these currently support side effects only. Event-specific `respond` handling is implemented first for the main transformation and interception hooks.
+
+## Predicates
+
+A rule can use a single leaf predicate:
+
+```yaml
+when:
+  field: tool.input.path
+  op: contains
+  value: package.json
+```
+
+Or nested groups:
+
+```yaml
+when:
+  all:
+    - field: tool.name
+      op: eq
+      value: read
+    - any:
+        - field: tool.input.path
+          op: contains
+          value: package.json
+        - field: tool.input.path
+          op: contains
+          value: tsconfig.json
+```
+
+Supported operators:
+
+- `eq`
+- `neq`
+- `contains`
+- `not_contains`
+- `starts_with`
+- `ends_with`
+- `regex`
+- `exists`
+- `in`
+- `gt`
+- `gte`
+- `lt`
+- `lte`
+
+## Effects
+
+Current `do` effect kinds:
+
+- `notify`
+- `send_message`
+- `send_user_message`
+- `run_shell`
+- `ask`
+- `request_approval`
+
+### `notify`
+
+```yaml
+do:
+  - kind: notify
+    level: warning
+    text: Dangerous command detected
+```
+
+### `send_message`
+
+```yaml
+do:
+  - kind: send_message
+    customType: hookify-audit
+    template: "Read triggered for {{tool.input.path}}"
+    deliverAs: steer
+```
+
+### `run_shell`
+
+```yaml
+do:
+  - kind: run_shell
+    command: npm run lint -- --fix
+    blockOnFailure: true
 ```
 
 ### `ask`
 
-Uses the shared AskUser bridge from `pi-claude-runtime-core` and `pi-claude-code-ask-user`.
-After the user answers, the original action continues and a structured custom message with the answers is sent into the session.
-
-You can now write ask questionnaires in natural nested YAML. `questions_json` still works as a fallback for complex generated rules.
-
-Supported frontmatter:
-
-- `questions` nested YAML list of AskUser questions
-- `questions_json` optional JSON fallback
-- `message_on_answer`
-
-Example:
-
-```md
----
-name: ask-before-release
-enabled: true
-event: prompt
-pattern: release
-action: ask
-questions:
-  - question: Which release type is this?
-    header: Release
-    options:
-      - label: Patch
-        description: Bug fixes only
-      - label: Minor
-        description: Backward-compatible features
-      - label: Major
-        description: Breaking changes
-  - question: Should I draft release notes too?
-    header: Notes
-    options:
-      - label: Yes
-        description: Prepare release notes in the same pass
-      - label: No
-        description: Only capture the release choice for now
-message_on_answer: Thanks, I captured the release details.
----
-
-Collect release details before continuing.
+```yaml
+do:
+  - kind: ask
+    questions:
+      - question: Which release type is this?
+        header: Release
+        options:
+          - label: Patch
+            description: Bug fixes only
+          - label: Minor
+            description: Backward-compatible features
+    messageOnAnswer: Thanks, I captured the release details.
 ```
 
-### `act`
+### `request_approval`
 
-Runs a shell command and/or sends an agent-mediated follow-up tool request.
-Direct execution of arbitrary built-in Pi tools is not exposed by the current public extension API, so tool-style actions are currently delegated by custom message.
-
-Supported frontmatter:
-
-- `run`
-- `cwd`
-- `timeout_ms`
-- `tool_request`
-- `act_when` default `before`
-- `block_on_failure` default `false`
-
-Example:
-
-```md
----
-name: format-after-ts-edit
-enabled: true
-event: file
-pattern: \.(ts|tsx)$
-action: act
-conditions:
-  - field: file_path
-    operator: regex_match
-    pattern: \.(ts|tsx)$
-run: npm run lint -- --fix
-tool_request: Re-read changed TypeScript files and verify the lint fix stuck.
-block_on_failure: false
----
-
-Run a follow-up action after TypeScript edits.
+```yaml
+do:
+  - kind: request_approval
+    title: Approve dangerous action?
+    message: Dangerous command detected.
+    remember: true
 ```
 
-### `msg`
+## Respond examples
 
-Sends a custom session message to the agent or other extensions without impersonating the user.
+### `input`
 
-Supported frontmatter:
-
-- `send`
-- `custom_type` default `hookify-msg`
-- `details_json`
-- `display` default `true`
-- `trigger_turn` default `false`
-- `deliver_as` default `nextTurn`
-
-Example:
-
-```md
----
-name: note-secret-edit
-enabled: true
-event: file
-pattern: secret|token|api[_-]?key
-action: msg
-send: Secret-like content matched in `{{file_path}}`.
-custom_type: hookify-secret-alert
-display: true
-deliver_as: steer
----
-
-Tell the agent that sensitive content appeared.
+```yaml
+respond:
+  action: handled
 ```
 
-## Current scope
+Or:
 
-This version supports `tool`, `bash`, `file`, and `prompt` events. It does not yet implement strict Claude Code `stop`-event parity.
+```yaml
+respond:
+  action: transform
+  textTemplate: "Respond briefly: {{input.text}}"
+```
 
-`act_when: after` is currently treated as preflight execution with a warning because the current hook points are interception-oriented.
+### `tool_call`
+
+```yaml
+respond:
+  patchInput:
+    - path: command
+      template: "source ~/.profile\n{{tool.input.command}}"
+  block: false
+```
+
+Or:
+
+```yaml
+respond:
+  block: true
+  reason: Dangerous command
+```
+
+### `tool_result`
+
+```yaml
+respond:
+  appendText: "\n[hookify] reviewed"
+```
+
+### `before_agent_start`
+
+```yaml
+respond:
+  appendSystemPrompt: "\nBe extra careful about release safety."
+  injectMessage:
+    customType: hookify-release-guard
+    content: Release-related request detected.
+    display: true
+```
+
+### `context`
+
+```yaml
+respond:
+  dropCustomTypes:
+    - noisy-debug-log
+  keepLastMessages: 50
+```
+
+### `user_bash`
+
+```yaml
+respond:
+  result:
+    output: BLOCKED
+    exitCode: 1
+    cancelled: false
+    truncated: false
+```
 
 ## Commands
 
-- `/hookify` starts a guided authoring flow when no arguments are provided
-- `/hookify Warn me before using rm -rf` opens a confirmed authoring flow, then creates a matching rule file in `.pi/`
-- `/hookify:list` shows parsed rules from `.pi/` and legacy `.claude/`
-- `/hookify:configure` toggles rule state interactively or via `/hookify:configure <name> on|off|toggle`
-
-The guided `/hookify` flow currently focuses on `warn` and `block`. For advanced actions, edit the markdown rule file manually in `.pi/`.
+- `/hookify <description>` - create a starter YAML rule in `.pi/`
+- `/hookify:list` - list parsed Hookify V2 rules
+- `/hookify:configure` - enable or disable a rule
 
 ## Install
 
@@ -214,12 +268,38 @@ The guided `/hookify` flow currently focuses on `warn` and `block`. For advanced
 pi install git:github.com/trotsky1997/pi-hookify
 ```
 
-For the richer Claude Code-style confirmation UI, also install:
+## Testing
+
+Run the Bun test suite:
 
 ```bash
-pi install git:github.com/trotsky1997/pi-claude-code-ask-user
+bun test
 ```
 
-## Install locally
+Or through the package scripts:
 
-From a project that uses Pi, load the package path in settings or install it as a Pi package source.
+```bash
+bun run test
+bun run test:watch
+```
+
+## Testing
+
+Run the Bun test suite:
+
+```bash
+bun test
+```
+
+Run coverage or the Bun smoke check:
+
+```bash
+bun run test:coverage
+bun run smoke
+bun run check
+```
+
+## Notes
+
+- Hookify V2 is a clean-slate redesign. Old markdown/frontmatter rule files are not part of the new format.
+- Templated strings use `{{path.to.field}}` with normalized event fields such as `input.text`, `tool.name`, `tool.input.path`, `result.content`, and `agent.prompt`.

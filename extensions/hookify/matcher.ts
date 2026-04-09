@@ -1,65 +1,121 @@
-import { getCachedRegex, type Condition, type HookifyEvent, type Rule } from "./rules.js";
-
-export interface MatchInput {
-	event: HookifyEvent;
-	toolName?: string;
-	fields: Record<string, string>;
-}
+import type {
+	HookifyEventRuntime,
+	HookifyExecutableRule,
+	HookifyLeafPredicate,
+	HookifyPredicate,
+	HookifyPredicateGroup,
+	HookifyRule,
+} from "./schema.js";
 
 export interface MatchResult {
-	matchedRules: Rule[];
+	matches: HookifyExecutableRule[];
 }
 
-export function evaluateRules(rules: Rule[], input: MatchInput): MatchResult {
+export function evaluateRules(rules: HookifyRule[], runtime: HookifyEventRuntime): MatchResult {
 	return {
-		matchedRules: rules.filter((rule) => matchesRule(rule, input)),
+		matches: rules
+			.filter((rule) => matchesRule(rule, runtime))
+			.sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name))
+			.map((rule) => ({ rule, runtime })),
 	};
 }
 
-function matchesRule(rule: Rule, input: MatchInput): boolean {
-	if (!matchesEvent(rule.event, input.event)) return false;
-	if (rule.toolMatcher && !matchesTool(rule.toolMatcher, input.toolName ?? "")) return false;
-	if (rule.conditions.length === 0) return false;
-	return rule.conditions.every((condition) => matchesCondition(condition, input.fields));
+export function matchesRule(rule: HookifyRule, runtime: HookifyEventRuntime): boolean {
+	if (rule.on.event !== runtime.state.eventName) return false;
+	if (rule.on.tool && !matchesTool(rule.on.tool, runtime.state.tool?.name)) return false;
+	if (!rule.when) return true;
+	return matchesPredicate(rule.when, runtime);
 }
 
-function matchesEvent(ruleEvent: HookifyEvent, inputEvent: HookifyEvent): boolean {
-	if (ruleEvent === "all" || ruleEvent === inputEvent) return true;
-	if (ruleEvent === "tool") {
-		return inputEvent === "tool" || inputEvent === "bash" || inputEvent === "file";
-	}
-	return false;
+function matchesTool(expected: string | string[], actual: string | undefined): boolean {
+	if (!actual) return false;
+	const normalizedActual = actual.toLowerCase();
+	if (typeof expected === "string") return expected.toLowerCase() === normalizedActual;
+	return expected.some((item) => item.toLowerCase() === normalizedActual);
 }
 
-function matchesTool(toolMatcher: string, toolName: string): boolean {
-	if (toolMatcher === "*") return true;
-	return toolMatcher
-		.split("|")
-		.map((value) => value.trim().toLowerCase())
-		.includes(toolName.toLowerCase());
+export function matchesPredicate(predicate: HookifyPredicate, runtime: HookifyEventRuntime): boolean {
+	if ("field" in predicate) return matchesLeaf(predicate, runtime);
+	return matchesGroup(predicate, runtime);
 }
 
-function matchesCondition(condition: Condition, fields: Record<string, string>): boolean {
-	const fieldValue = fields[condition.field];
-	if (fieldValue == null) return false;
+function matchesGroup(group: HookifyPredicateGroup, runtime: HookifyEventRuntime): boolean {
+	if (group.all && !group.all.every((item) => matchesPredicate(item, runtime))) return false;
+	if (group.any && !group.any.some((item) => matchesPredicate(item, runtime))) return false;
+	if (group.not && matchesPredicate(group.not, runtime)) return false;
+	return true;
+}
 
-	switch (condition.operator) {
+function matchesLeaf(predicate: HookifyLeafPredicate, runtime: HookifyEventRuntime): boolean {
+	const value = getByPath(runtime.state, predicate.field);
+	switch (predicate.op) {
+		case "exists":
+			return value !== undefined && value !== null;
+		case "eq":
+			return compareValues(value, predicate.value, predicate.ignoreCase);
+		case "neq":
+			return !compareValues(value, predicate.value, predicate.ignoreCase);
 		case "contains":
-			return fieldValue.includes(condition.pattern);
-		case "equals":
-			return fieldValue === condition.pattern;
+			return toComparableString(value, predicate.ignoreCase).includes(toComparableString(predicate.value, predicate.ignoreCase));
 		case "not_contains":
-			return !fieldValue.includes(condition.pattern);
+			return !toComparableString(value, predicate.ignoreCase).includes(toComparableString(predicate.value, predicate.ignoreCase));
 		case "starts_with":
-			return fieldValue.startsWith(condition.pattern);
+			return toComparableString(value, predicate.ignoreCase).startsWith(toComparableString(predicate.value, predicate.ignoreCase));
 		case "ends_with":
-			return fieldValue.endsWith(condition.pattern);
-		case "regex_match":
-		default:
+			return toComparableString(value, predicate.ignoreCase).endsWith(toComparableString(predicate.value, predicate.ignoreCase));
+		case "regex":
 			try {
-				return getCachedRegex(condition.pattern).test(fieldValue);
+				return new RegExp(String(predicate.value ?? ""), predicate.ignoreCase ? "i" : undefined).test(String(value ?? ""));
 			} catch {
 				return false;
 			}
+		case "in":
+			return Array.isArray(predicate.value) && predicate.value.some((item) => compareValues(value, item, predicate.ignoreCase));
+		case "gt":
+			return toNumber(value) > toNumber(predicate.value);
+		case "gte":
+			return toNumber(value) >= toNumber(predicate.value);
+		case "lt":
+			return toNumber(value) < toNumber(predicate.value);
+		case "lte":
+			return toNumber(value) <= toNumber(predicate.value);
+		default:
+			return false;
 	}
+}
+
+function compareValues(left: unknown, right: unknown, ignoreCase?: boolean): boolean {
+	if (typeof left === "string" || typeof right === "string") {
+		return toComparableString(left, ignoreCase) === toComparableString(right, ignoreCase);
+	}
+	return left === right;
+}
+
+function toComparableString(value: unknown, ignoreCase?: boolean): string {
+	const text = value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
+	return ignoreCase ? text.toLowerCase() : text;
+}
+
+function toNumber(value: unknown): number {
+	if (typeof value === "number") return value;
+	if (typeof value === "string") {
+		const parsed = Number(value);
+		return Number.isFinite(parsed) ? parsed : Number.NaN;
+	}
+	return Number.NaN;
+}
+
+export function getByPath(value: unknown, fieldPath: string): unknown {
+	const segments = fieldPath.split(".").filter(Boolean);
+	let current = value as unknown;
+	for (const segment of segments) {
+		if (Array.isArray(current)) {
+			const index = Number(segment);
+			current = Number.isInteger(index) ? current[index] : undefined;
+			continue;
+		}
+		if (!current || typeof current !== "object") return undefined;
+		current = (current as Record<string, unknown>)[segment];
+	}
+	return current;
 }
