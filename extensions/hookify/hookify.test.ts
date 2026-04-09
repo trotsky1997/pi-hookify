@@ -3,7 +3,13 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HookifyEngine } from "./engine.js";
-import { normalizeInputEvent, normalizeToolResultEvent } from "./normalizers.js";
+import {
+  normalizeContextEvent,
+  normalizeInputEvent,
+  normalizeSimpleEvent,
+  normalizeToolResultEvent,
+  normalizeUserBashEvent,
+} from "./normalizers.js";
 import { HookifyRuleRepository } from "./rules.js";
 
 type FakeMessage = {
@@ -104,7 +110,7 @@ describe("Hookify V2 Zod + OOP", () => {
     const parsed = repository.parseRuleFile(filePath);
 
     expect(parsed.rule).toBeNull();
-    expect(parsed.error).toContain("transform response requires text or textTemplate");
+    expect(parsed.error).toContain("transform response requires one of");
   });
 
   test("engine executes input rules and returns a handled response", async () => {
@@ -121,9 +127,9 @@ describe("Hookify V2 Zod + OOP", () => {
     expect(ctx.ui.notifications).toEqual([{ message: "pong", type: "info" }]);
   });
 
-  test("engine patches tool results", async () => {
+  test("engine patches tool results with structured content blocks", async () => {
     const cwd = makeWorkspace("hookify-engine-tool-result");
-    await writeRule(cwd, "patch", `name: patch\nenabled: true\non:\n  event: tool_result\nwhen:\n  field: result.content\n  op: contains\n  value: hello\ndo:\n  - kind: notify\n    text: patched\nrespond:\n  appendText: "\\npatched"\n`);
+    await writeRule(cwd, "patch", `name: patch\nenabled: true\non:\n  event: tool_result\nwhen:\n  field: result.content\n  op: contains\n  value: hello\ndo:\n  - kind: notify\n    text: patched\nrespond:\n  replaceContent:\n    - type: text\n      text: replaced\n  appendContent:\n    - type: image\n      data: aGVsbG8=\n      mimeType: image/png\n`);
 
     const pi = new FakePi();
     const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
@@ -142,9 +148,60 @@ describe("Hookify V2 Zod + OOP", () => {
     );
 
     expect(result).toEqual({
-      content: [{ type: "text", text: "hello\npatched" }],
+      content: [
+        { type: "text", text: "replaced" },
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+      ],
     });
     expect(ctx.ui.notifications).toEqual([{ message: "patched", type: "info" }]);
+  });
+
+  test("engine replaces context messages with typed message specs", async () => {
+    const cwd = makeWorkspace("hookify-engine-context");
+    await writeRule(cwd, "context", `name: context\nenabled: true\non:\n  event: context\ndo:\n  - kind: notify\n    text: context-hit\nrespond:\n  replaceMessages:\n    - role: user\n      contentText: fresh-user\n    - role: custom\n      customType: hookify-context\n      contentText: fresh-custom\n      display: true\n    - role: toolResult\n      toolCallId: call-1\n      toolName: read\n      isError: false\n      contentBlocks:\n        - type: text\n          text: tool output\n`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+
+    const result = await engine.runEvent(
+      "context",
+      normalizeContextEvent({
+        messages: [
+          { role: "user", content: "old", timestamp: 1 },
+        ] as never,
+      }),
+      ctx as never,
+    );
+
+    expect((result as { messages: Array<{ role: string }> }).messages.map((message) => message.role)).toEqual(["user", "custom", "toolResult"]);
+    expect(ctx.ui.notifications).toEqual([{ message: "context-hit", type: "info" }]);
+  });
+
+  test("engine builds user_bash operations wrappers", async () => {
+    const cwd = makeWorkspace("hookify-engine-user-bash");
+    await writeRule(cwd, "user-bash", `name: user-bash\nenabled: true\non:\n  event: user_bash\ndo:\n  - kind: notify\n    text: bash-hit\nrespond:\n  operations:\n    kind: local_shell\n    prependCommand: printf prefix\\n\n`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+
+    const result = await engine.runEvent(
+      "user_bash",
+      normalizeUserBashEvent({ command: "printf body", excludeFromContext: false, cwd }),
+      ctx as never,
+    );
+
+    const chunks: Buffer[] = [];
+    await (result as { operations: { exec: (command: string, cwd: string, options: { onData: (data: Buffer) => void }) => Promise<{ exitCode: number | null }> } }).operations.exec(
+      "printf body",
+      cwd,
+      { onData: (data) => chunks.push(Buffer.from(data)) },
+    );
+
+    const output = Buffer.concat(chunks).toString();
+    expect(output).toContain("prefix");
+    expect(output).toContain("body");
   });
 
   test("engine applies before_provider_request replacement payloads", async () => {
@@ -163,5 +220,50 @@ describe("Hookify V2 Zod + OOP", () => {
 
     expect(result).toEqual({ temperature: 0 });
     expect(ctx.ui.notifications).toEqual([{ message: "provider-hit", type: "info" }]);
+  });
+
+  test("engine returns advanced session_before_compact responses", async () => {
+    const cwd = makeWorkspace("hookify-engine-compact");
+    await writeRule(cwd, "compact", `name: compact\nenabled: true\non:\n  event: session_before_compact\ndo:\n  - kind: notify\n    text: compact-hit\nrespond:\n  compaction:\n    summary: compact summary\n    firstKeptEntryIdTemplate: '{{meta.preparation.firstKeptEntryId}}'\n    tokensBeforePath: meta.preparation.tokensBefore\n`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+
+    const result = await engine.runEvent(
+      "session_before_compact",
+      normalizeSimpleEvent("session_before_compact", { preparation: { firstKeptEntryId: "entry-1", tokensBefore: 42 } }),
+      ctx as never,
+    );
+
+    expect(result).toEqual({
+      compaction: {
+        summary: "compact summary",
+        firstKeptEntryId: "entry-1",
+        tokensBefore: 42,
+      },
+    });
+  });
+
+  test("engine returns advanced session_before_tree responses", async () => {
+    const cwd = makeWorkspace("hookify-engine-tree");
+    await writeRule(cwd, "tree", `name: tree\nenabled: true\non:\n  event: session_before_tree\ndo:\n  - kind: notify\n    text: tree-hit\nrespond:\n  summary:\n    summary: tree summary\n  customInstructions: extra instructions\n  replaceInstructions: true\n  label: tree-label\n`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+
+    const result = await engine.runEvent(
+      "session_before_tree",
+      normalizeSimpleEvent("session_before_tree", { preparation: { targetId: "entry-2" } }),
+      ctx as never,
+    );
+
+    expect(result).toEqual({
+      summary: { summary: "tree summary" },
+      customInstructions: "extra instructions",
+      replaceInstructions: true,
+      label: "tree-label",
+    });
   });
 });

@@ -220,16 +220,25 @@ respond:
 
 ### `tool_result`
 
+Structured content blocks are supported, not just text shorthands:
+
 ```yaml
 respond:
-  appendText: "\n[hookify] reviewed"
+  replaceContent:
+    - type: text
+      text: reviewed output
+  appendContent:
+    - type: image
+      data: aGVsbG8=
+      mimeType: image/png
 ```
 
 ### `before_agent_start`
 
 ```yaml
 respond:
-  appendSystemPrompt: "\nBe extra careful about release safety."
+  appendSystemPrompt: "
+Be extra careful about release safety."
   injectMessage:
     customType: hookify-release-guard
     content: Release-related request detected.
@@ -238,14 +247,29 @@ respond:
 
 ### `context`
 
+You can still filter messages, or replace them completely with typed message specs:
+
 ```yaml
 respond:
-  dropCustomTypes:
-    - noisy-debug-log
-  keepLastMessages: 50
+  replaceMessages:
+    - role: user
+      contentText: Fresh user context
+    - role: custom
+      customType: hookify-context
+      contentText: Fresh custom context
+      display: true
+    - role: toolResult
+      toolCallId: call-1
+      toolName: read
+      isError: false
+      contentBlocks:
+        - type: text
+          text: tool output
 ```
 
 ### `user_bash`
+
+Return a full result:
 
 ```yaml
 respond:
@@ -254,6 +278,36 @@ respond:
     exitCode: 1
     cancelled: false
     truncated: false
+```
+
+Or declaratively wrap Pi's local shell backend with rewritten commands:
+
+```yaml
+respond:
+  operations:
+    kind: local_shell
+    prependCommand: source ~/.profile
+```
+
+### `session_before_compact`
+
+```yaml
+respond:
+  compaction:
+    summary: compacted summary
+    firstKeptEntryIdTemplate: "{{meta.preparation.firstKeptEntryId}}"
+    tokensBeforePath: meta.preparation.tokensBefore
+```
+
+### `session_before_tree`
+
+```yaml
+respond:
+  summary:
+    summary: branch summary
+  customInstructions: Focus on the recent refactor
+  replaceInstructions: true
+  label: reviewed
 ```
 
 ## Commands
@@ -276,24 +330,10 @@ Run the Bun test suite:
 bun test
 ```
 
-Or through the package scripts:
+Run watch mode, coverage, or the Bun smoke/check workflows:
 
 ```bash
-bun run test
 bun run test:watch
-```
-
-## Testing
-
-Run the Bun test suite:
-
-```bash
-bun test
-```
-
-Run coverage or the Bun smoke check:
-
-```bash
 bun run test:coverage
 bun run smoke
 bun run check

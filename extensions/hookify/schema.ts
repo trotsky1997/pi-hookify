@@ -1,5 +1,3 @@
-import type { TextContent } from "@mariozechner/pi-ai";
-import type { SharedAskUserQuestion } from "pi-claude-runtime-core/ask-user-bridge";
 import { z } from "zod";
 
 export const HOOKIFY_EVENT_NAMES = [
@@ -51,28 +49,97 @@ export const HOOKIFY_OPERATORS = [
 export const HOOKIFY_MESSAGE_DELIVERIES = ["steer", "followUp", "nextTurn"] as const;
 export const HOOKIFY_APPROVAL_MEMORY = ["always_approve", "always_deny"] as const;
 export const HOOKIFY_NORMALIZED_MESSAGE_ROLES = ["user", "assistant", "toolResult", "custom", "unknown"] as const;
+export const HOOKIFY_STOP_REASONS = ["stop", "length", "toolUse", "error", "aborted"] as const;
 
 export const HookifyEventNameSchema = z.enum(HOOKIFY_EVENT_NAMES);
 export const HookifyOperatorSchema = z.enum(HOOKIFY_OPERATORS);
 export const HookifyMessageDeliverySchema = z.enum(HOOKIFY_MESSAGE_DELIVERIES);
 export const HookifyApprovalMemorySchema = z.enum(HOOKIFY_APPROVAL_MEMORY);
 export const HookifyNormalizedMessageRoleSchema = z.enum(HOOKIFY_NORMALIZED_MESSAGE_ROLES);
+export const HookifyStopReasonSchema = z.enum(HOOKIFY_STOP_REASONS);
 
 export type HookifyEventName = z.infer<typeof HookifyEventNameSchema>;
 export type HookifyOperator = z.infer<typeof HookifyOperatorSchema>;
 export type HookifyMessageDelivery = z.infer<typeof HookifyMessageDeliverySchema>;
 export type HookifyApprovalMemory = z.infer<typeof HookifyApprovalMemorySchema>;
 export type HookifyNormalizedMessageRole = z.infer<typeof HookifyNormalizedMessageRoleSchema>;
+export type HookifyStopReason = z.infer<typeof HookifyStopReasonSchema>;
 
-const HookifyAskOptionSchema = z.object({
-	label: z.string().min(1),
-	description: z.string().min(1),
+const HookifyTemplateStringSchema = z.string().min(1);
+const HookifyNonEmptyStringSchema = z.string().min(1);
+const HookifyRecordSchema = z.record(z.string(), z.unknown());
+
+function requireOneOf(fields: string[], label: string) {
+	return (value: Record<string, unknown>, ctx: z.RefinementCtx) => {
+		if (!fields.some((field) => value[field] !== undefined && value[field] !== null)) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				message: `${label} requires one of: ${fields.join(", ")}`,
+			});
+		}
+	};
+}
+
+export const HookifyTextContentBlockSchema = z.object({
+	type: z.literal("text"),
+	text: HookifyNonEmptyStringSchema.optional(),
+	textTemplate: HookifyTemplateStringSchema.optional(),
+	textSignature: z.string().optional(),
+}).strict().superRefine(requireOneOf(["text", "textTemplate"], "text block"));
+
+export const HookifyImageContentBlockSchema = z.object({
+	type: z.literal("image"),
+	data: HookifyNonEmptyStringSchema.optional(),
+	dataTemplate: HookifyTemplateStringSchema.optional(),
+	mimeType: HookifyNonEmptyStringSchema.optional(),
+	mimeTypeTemplate: HookifyTemplateStringSchema.optional(),
+}).strict()
+	.superRefine(requireOneOf(["data", "dataTemplate"], "image block"))
+	.superRefine(requireOneOf(["mimeType", "mimeTypeTemplate"], "image block"));
+
+export const HookifyThinkingContentBlockSchema = z.object({
+	type: z.literal("thinking"),
+	thinking: HookifyNonEmptyStringSchema.optional(),
+	thinkingTemplate: HookifyTemplateStringSchema.optional(),
+	thinkingSignature: z.string().optional(),
+	redacted: z.boolean().optional(),
+}).strict().superRefine(requireOneOf(["thinking", "thinkingTemplate"], "thinking block"));
+
+export const HookifyToolCallContentBlockSchema = z.object({
+	type: z.literal("toolCall"),
+	id: HookifyNonEmptyStringSchema,
+	name: HookifyNonEmptyStringSchema,
+	arguments: HookifyRecordSchema.default({}),
+	thoughtSignature: z.string().optional(),
+}).strict();
+
+export const HookifyTextOrImageContentBlockSchema = z.discriminatedUnion("type", [
+	HookifyTextContentBlockSchema,
+	HookifyImageContentBlockSchema,
+]);
+
+export const HookifyAssistantContentBlockSchema = z.discriminatedUnion("type", [
+	HookifyTextContentBlockSchema,
+	HookifyThinkingContentBlockSchema,
+	HookifyToolCallContentBlockSchema,
+]);
+
+export type HookifyTextContentBlock = z.infer<typeof HookifyTextContentBlockSchema>;
+export type HookifyImageContentBlock = z.infer<typeof HookifyImageContentBlockSchema>;
+export type HookifyThinkingContentBlock = z.infer<typeof HookifyThinkingContentBlockSchema>;
+export type HookifyToolCallContentBlock = z.infer<typeof HookifyToolCallContentBlockSchema>;
+export type HookifyTextOrImageContentBlock = z.infer<typeof HookifyTextOrImageContentBlockSchema>;
+export type HookifyAssistantContentBlock = z.infer<typeof HookifyAssistantContentBlockSchema>;
+
+export const HookifyAskOptionSchema = z.object({
+	label: HookifyNonEmptyStringSchema,
+	description: HookifyNonEmptyStringSchema,
 	preview: z.string().optional(),
 }).strict();
 
 export const HookifyAskQuestionSchema = z.object({
-	question: z.string().min(1),
-	header: z.string().min(1),
+	question: HookifyNonEmptyStringSchema,
+	header: HookifyNonEmptyStringSchema,
 	options: z.array(HookifyAskOptionSchema).min(2),
 	multiSelect: z.boolean().optional(),
 }).strict();
@@ -80,7 +147,7 @@ export const HookifyAskQuestionSchema = z.object({
 export type HookifyAskQuestion = z.infer<typeof HookifyAskQuestionSchema>;
 
 export const HookifyLeafPredicateSchema = z.object({
-	field: z.string().min(1),
+	field: HookifyNonEmptyStringSchema,
 	op: HookifyOperatorSchema,
 	value: z.unknown().optional(),
 	ignoreCase: z.boolean().optional(),
@@ -115,8 +182,8 @@ export const HookifyPredicateSchema: z.ZodType<HookifyPredicate> = z.lazy(() => 
 export const HookifyOnSpecSchema = z.object({
 	event: HookifyEventNameSchema,
 	tool: z.union([
-		z.string().min(1),
-		z.array(z.string().min(1)).min(1),
+		HookifyNonEmptyStringSchema,
+		z.array(HookifyNonEmptyStringSchema).min(1),
 	]).optional(),
 }).strict();
 
@@ -127,25 +194,25 @@ export const HookifyNotifyEffectSchema = z.object({
 	level: z.enum(["info", "warning", "error"]).optional(),
 	text: z.string().optional(),
 	template: z.string().optional(),
-}).strict();
+}).strict().superRefine(requireOneOf(["text", "template"], "notify effect"));
 
 export const HookifySendMessageEffectSchema = z.object({
 	kind: z.literal("send_message"),
-	customType: z.string().min(1).optional(),
+	customType: HookifyNonEmptyStringSchema.optional(),
 	content: z.string().optional(),
 	template: z.string().optional(),
 	display: z.boolean().optional(),
 	deliverAs: HookifyMessageDeliverySchema.optional(),
 	triggerTurn: z.boolean().optional(),
-	details: z.record(z.string(), z.unknown()).optional(),
-}).strict();
+	details: HookifyRecordSchema.optional(),
+}).strict().superRefine(requireOneOf(["content", "template"], "send_message effect"));
 
 export const HookifySendUserMessageEffectSchema = z.object({
 	kind: z.literal("send_user_message"),
 	content: z.string().optional(),
 	template: z.string().optional(),
 	deliverAs: z.enum(["steer", "followUp"]).optional(),
-}).strict();
+}).strict().superRefine(requireOneOf(["content", "template"], "send_user_message effect"));
 
 export const HookifyRunShellEffectSchema = z.object({
 	kind: z.literal("run_shell"),
@@ -154,13 +221,13 @@ export const HookifyRunShellEffectSchema = z.object({
 	cwd: z.string().optional(),
 	timeoutMs: z.number().int().positive().optional(),
 	blockOnFailure: z.boolean().optional(),
-}).strict();
+}).strict().superRefine(requireOneOf(["command", "template"], "run_shell effect"));
 
 export const HookifyAskEffectSchema = z.object({
 	kind: z.literal("ask"),
 	questions: z.array(HookifyAskQuestionSchema).min(1),
 	messageOnAnswer: z.string().optional(),
-	answerMessageType: z.string().min(1).optional(),
+	answerMessageType: HookifyNonEmptyStringSchema.optional(),
 	deliverAs: z.enum(["steer", "followUp"]).optional(),
 }).strict();
 
@@ -192,11 +259,7 @@ export const HookifyTransformInputResponseSchema = z.object({
 	action: z.literal("transform"),
 	text: z.string().optional(),
 	textTemplate: z.string().optional(),
-}).strict().superRefine((value, ctx) => {
-	if (!value.text && !value.textTemplate) {
-		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "transform response requires text or textTemplate" });
-	}
-});
+}).strict().superRefine(requireOneOf(["text", "textTemplate"], "transform response"));
 
 export const HookifyHandledInputResponseSchema = z.object({ action: z.literal("handled") }).strict();
 export const HookifyContinueInputResponseSchema = z.object({ action: z.literal("continue") }).strict();
@@ -207,14 +270,10 @@ export const HookifyInputResponseSchema = z.discriminatedUnion("action", [
 ]);
 
 export const HookifyToolCallPatchSchema = z.object({
-	path: z.string().min(1),
+	path: HookifyNonEmptyStringSchema,
 	value: z.unknown().optional(),
 	template: z.string().optional(),
-}).strict().superRefine((value, ctx) => {
-	if (value.value === undefined && !value.template) {
-		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "patchInput entry requires value or template" });
-	}
-});
+}).strict().superRefine(requireOneOf(["value", "template"], "patchInput entry"));
 
 export const HookifyToolCallResponseSchema = z.object({
 	patchInput: z.array(HookifyToolCallPatchSchema).min(1).optional(),
@@ -225,6 +284,9 @@ export const HookifyToolCallResponseSchema = z.object({
 	if (value.block && !value.reason && !value.reasonTemplate) {
 		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "block response requires reason or reasonTemplate" });
 	}
+	if (!value.patchInput && value.block === undefined) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "tool_call respond must define patchInput or block" });
+	}
 });
 
 export const HookifyToolResultResponseSchema = z.object({
@@ -232,25 +294,23 @@ export const HookifyToolResultResponseSchema = z.object({
 	replaceTextTemplate: z.string().optional(),
 	appendText: z.string().optional(),
 	appendTextTemplate: z.string().optional(),
+	replaceContent: z.array(HookifyTextOrImageContentBlockSchema).min(1).optional(),
+	appendContent: z.array(HookifyTextOrImageContentBlockSchema).min(1).optional(),
 	isError: z.boolean().optional(),
 	details: z.unknown().optional(),
 }).strict().superRefine((value, ctx) => {
-	if (!value.replaceText && !value.replaceTextTemplate && !value.appendText && !value.appendTextTemplate && value.isError === undefined && value.details === undefined) {
+	if (!value.replaceText && !value.replaceTextTemplate && !value.appendText && !value.appendTextTemplate && !value.replaceContent && !value.appendContent && value.isError === undefined && value.details === undefined) {
 		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "tool_result respond must define at least one field" });
 	}
 });
 
 export const HookifyInjectedMessageSchema = z.object({
-	customType: z.string().min(1),
+	customType: HookifyNonEmptyStringSchema,
 	content: z.string().optional(),
 	contentTemplate: z.string().optional(),
 	display: z.boolean().optional(),
-	details: z.record(z.string(), z.unknown()).optional(),
-}).strict().superRefine((value, ctx) => {
-	if (!value.content && !value.contentTemplate) {
-		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "injectMessage requires content or contentTemplate" });
-	}
-});
+	details: HookifyRecordSchema.optional(),
+}).strict().superRefine(requireOneOf(["content", "contentTemplate"], "injectMessage"));
 
 export const HookifyBeforeAgentStartResponseSchema = z.object({
 	appendSystemPrompt: z.string().optional(),
@@ -265,13 +325,95 @@ export const HookifyBeforeAgentStartResponseSchema = z.object({
 });
 
 export const HookifyContextDropWhereSchema = HookifyLeafPredicateSchema;
+
+export const HookifyUserMessageSpecSchema = z.object({
+	role: z.literal("user"),
+	contentText: z.string().optional(),
+	contentTextTemplate: z.string().optional(),
+	contentBlocks: z.array(HookifyTextOrImageContentBlockSchema).min(1).optional(),
+	timestamp: z.number().int().optional(),
+}).strict().superRefine((value, ctx) => {
+	if (!value.contentText && !value.contentTextTemplate && !value.contentBlocks) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "user message requires contentText, contentTextTemplate, or contentBlocks" });
+	}
+});
+
+export const HookifyAssistantUsageSchema = z.object({
+	input: z.number().nonnegative().default(0),
+	output: z.number().nonnegative().default(0),
+	cacheRead: z.number().nonnegative().default(0),
+	cacheWrite: z.number().nonnegative().default(0),
+	totalTokens: z.number().nonnegative().default(0),
+	cost: z.object({
+		input: z.number().nonnegative().default(0),
+		output: z.number().nonnegative().default(0),
+		cacheRead: z.number().nonnegative().default(0),
+		cacheWrite: z.number().nonnegative().default(0),
+		total: z.number().nonnegative().default(0),
+	}).default({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }),
+}).strict();
+
+export const HookifyAssistantMessageSpecSchema = z.object({
+	role: z.literal("assistant"),
+	contentBlocks: z.array(HookifyAssistantContentBlockSchema).min(1),
+	api: HookifyNonEmptyStringSchema.optional(),
+	provider: HookifyNonEmptyStringSchema.optional(),
+	model: HookifyNonEmptyStringSchema.optional(),
+	responseId: z.string().optional(),
+	usage: HookifyAssistantUsageSchema.optional(),
+	stopReason: HookifyStopReasonSchema.optional(),
+	errorMessage: z.string().optional(),
+	timestamp: z.number().int().optional(),
+}).strict();
+
+export const HookifyToolResultMessageSpecSchema = z.object({
+	role: z.literal("toolResult"),
+	toolCallId: HookifyNonEmptyStringSchema,
+	toolName: HookifyNonEmptyStringSchema,
+	contentBlocks: z.array(HookifyTextOrImageContentBlockSchema).min(1),
+	details: z.unknown().optional(),
+	isError: z.boolean().default(false),
+	timestamp: z.number().int().optional(),
+}).strict();
+
+export const HookifyCustomMessageSpecSchema = z.object({
+	role: z.literal("custom"),
+	customType: HookifyNonEmptyStringSchema,
+	contentText: z.string().optional(),
+	contentTextTemplate: z.string().optional(),
+	contentBlocks: z.array(HookifyTextOrImageContentBlockSchema).min(1).optional(),
+	display: z.boolean().default(true),
+	details: HookifyRecordSchema.optional(),
+	timestamp: z.number().int().optional(),
+}).strict().superRefine((value, ctx) => {
+	if (!value.contentText && !value.contentTextTemplate && !value.contentBlocks) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "custom message requires contentText, contentTextTemplate, or contentBlocks" });
+	}
+});
+
+export const HookifyMessageSpecSchema = z.discriminatedUnion("role", [
+	HookifyUserMessageSpecSchema,
+	HookifyAssistantMessageSpecSchema,
+	HookifyToolResultMessageSpecSchema,
+	HookifyCustomMessageSpecSchema,
+]);
+
+export type HookifyUserMessageSpec = z.infer<typeof HookifyUserMessageSpecSchema>;
+export type HookifyAssistantMessageSpec = z.infer<typeof HookifyAssistantMessageSpecSchema>;
+export type HookifyToolResultMessageSpec = z.infer<typeof HookifyToolResultMessageSpecSchema>;
+export type HookifyCustomMessageSpec = z.infer<typeof HookifyCustomMessageSpecSchema>;
+export type HookifyMessageSpec = z.infer<typeof HookifyMessageSpecSchema>;
+
 export const HookifyContextResponseSchema = z.object({
-	dropCustomTypes: z.array(z.string().min(1)).min(1).optional(),
+	dropCustomTypes: z.array(HookifyNonEmptyStringSchema).min(1).optional(),
 	dropRoles: z.array(HookifyNormalizedMessageRoleSchema).min(1).optional(),
 	dropMessagesWhere: z.array(HookifyContextDropWhereSchema).min(1).optional(),
 	keepLastMessages: z.number().int().nonnegative().optional(),
+	replaceMessages: z.array(HookifyMessageSpecSchema).optional(),
+	prependMessages: z.array(HookifyMessageSpecSchema).optional(),
+	appendMessages: z.array(HookifyMessageSpecSchema).optional(),
 }).strict().superRefine((value, ctx) => {
-	if (!value.dropCustomTypes && !value.dropRoles && !value.dropMessagesWhere && value.keepLastMessages === undefined) {
+	if (!value.dropCustomTypes && !value.dropRoles && !value.dropMessagesWhere && value.keepLastMessages === undefined && !value.replaceMessages && !value.prependMessages && !value.appendMessages) {
 		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "context respond must define at least one field" });
 	}
 });
@@ -284,26 +426,106 @@ export const HookifyUserBashResultResponseSchema = z.object({
 	truncated: z.boolean().optional(),
 }).strict();
 
-export const HookifyUserBashResponseSchema = z.object({
-	result: HookifyUserBashResultResponseSchema,
-}).strict();
+export const HookifyUserBashOperationsSchema = z.object({
+	kind: z.literal("local_shell"),
+	replaceCommand: z.string().optional(),
+	replaceCommandTemplate: z.string().optional(),
+	prependCommand: z.string().optional(),
+	prependCommandTemplate: z.string().optional(),
+	appendCommand: z.string().optional(),
+	appendCommandTemplate: z.string().optional(),
+}).strict().superRefine((value, ctx) => {
+	if (!value.replaceCommand && !value.replaceCommandTemplate && !value.prependCommand && !value.prependCommandTemplate && !value.appendCommand && !value.appendCommandTemplate) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "user_bash operations require at least one command rewrite field" });
+	}
+});
 
-export const HookifySessionBeforeSwitchResponseSchema = z.object({ cancel: z.boolean().optional() }).strict();
+export const HookifyUserBashResponseSchema = z.object({
+	result: HookifyUserBashResultResponseSchema.optional(),
+	operations: HookifyUserBashOperationsSchema.optional(),
+}).strict().superRefine((value, ctx) => {
+	if (!value.result && !value.operations) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "user_bash respond must define result or operations" });
+		return;
+	}
+	if (value.result && value.operations) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "user_bash respond cannot define both result and operations" });
+	}
+});
+
+export const HookifySessionBeforeSwitchResponseSchema = z.object({ cancel: z.boolean().optional() }).strict().superRefine(requireOneOf(["cancel"], "session_before_switch respond"));
 export const HookifySessionBeforeForkResponseSchema = z.object({
 	cancel: z.boolean().optional(),
 	skipConversationRestore: z.boolean().optional(),
-}).strict();
-export const HookifySessionBeforeCompactResponseSchema = z.object({ cancel: z.boolean().optional() }).strict();
-export const HookifySessionBeforeTreeResponseSchema = z.object({ cancel: z.boolean().optional() }).strict();
+}).strict().superRefine((value, ctx) => {
+	if (value.cancel === undefined && value.skipConversationRestore === undefined) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "session_before_fork respond must define cancel or skipConversationRestore" });
+	}
+});
+
+export const HookifyCompactionResultSchema = z.object({
+	summary: z.string().optional(),
+	summaryTemplate: z.string().optional(),
+	firstKeptEntryId: z.string().optional(),
+	firstKeptEntryIdTemplate: z.string().optional(),
+	tokensBefore: z.number().nonnegative().optional(),
+	tokensBeforePath: z.string().optional(),
+	details: z.unknown().optional(),
+}).strict().superRefine((value, ctx) => {
+	if (!value.summary && !value.summaryTemplate) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "compaction summary requires summary or summaryTemplate" });
+	}
+	if (!value.firstKeptEntryId && !value.firstKeptEntryIdTemplate) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "compaction result requires firstKeptEntryId or firstKeptEntryIdTemplate" });
+	}
+	if (value.tokensBefore === undefined && !value.tokensBeforePath) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "compaction result requires tokensBefore or tokensBeforePath" });
+	}
+});
+
+export const HookifySessionBeforeCompactResponseSchema = z.object({
+	cancel: z.boolean().optional(),
+	compaction: HookifyCompactionResultSchema.optional(),
+}).strict().superRefine((value, ctx) => {
+	if (value.cancel === undefined && !value.compaction) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "session_before_compact respond must define cancel or compaction" });
+	}
+});
+
+export const HookifyTreeSummaryResultSchema = z.object({
+	summary: z.string().optional(),
+	summaryTemplate: z.string().optional(),
+	details: z.unknown().optional(),
+}).strict().superRefine((value, ctx) => {
+	if (!value.summary && !value.summaryTemplate) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "tree summary requires summary or summaryTemplate" });
+	}
+});
+
+export const HookifySessionBeforeTreeResponseSchema = z.object({
+	cancel: z.boolean().optional(),
+	summary: HookifyTreeSummaryResultSchema.optional(),
+	customInstructions: z.string().optional(),
+	customInstructionsTemplate: z.string().optional(),
+	replaceInstructions: z.boolean().optional(),
+	label: z.string().optional(),
+	labelTemplate: z.string().optional(),
+}).strict().superRefine((value, ctx) => {
+	if (value.cancel === undefined && !value.summary && !value.customInstructions && !value.customInstructionsTemplate && value.replaceInstructions === undefined && !value.label && !value.labelTemplate) {
+		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "session_before_tree respond must define at least one field" });
+	}
+});
+
 export const HookifyResourcesDiscoverResponseSchema = z.object({
-	skillPaths: z.array(z.string().min(1)).min(1).optional(),
-	promptPaths: z.array(z.string().min(1)).min(1).optional(),
-	themePaths: z.array(z.string().min(1)).min(1).optional(),
+	skillPaths: z.array(HookifyNonEmptyStringSchema).min(1).optional(),
+	promptPaths: z.array(HookifyNonEmptyStringSchema).min(1).optional(),
+	themePaths: z.array(HookifyNonEmptyStringSchema).min(1).optional(),
 }).strict().superRefine((value, ctx) => {
 	if (!value.skillPaths && !value.promptPaths && !value.themePaths) {
 		ctx.addIssue({ code: z.ZodIssueCode.custom, message: "resources_discover respond must define at least one field" });
 	}
 });
+
 export const HookifyBeforeProviderRequestResponseSchema = z.object({ replacePayload: z.unknown() }).strict();
 
 export type HookifyTransformInputResponse = z.infer<typeof HookifyTransformInputResponseSchema>;
@@ -318,10 +540,13 @@ export type HookifyBeforeAgentStartResponse = z.infer<typeof HookifyBeforeAgentS
 export type HookifyContextDropWhere = z.infer<typeof HookifyContextDropWhereSchema>;
 export type HookifyContextResponse = z.infer<typeof HookifyContextResponseSchema>;
 export type HookifyUserBashResultResponse = z.infer<typeof HookifyUserBashResultResponseSchema>;
+export type HookifyUserBashOperations = z.infer<typeof HookifyUserBashOperationsSchema>;
 export type HookifyUserBashResponse = z.infer<typeof HookifyUserBashResponseSchema>;
 export type HookifySessionBeforeSwitchResponse = z.infer<typeof HookifySessionBeforeSwitchResponseSchema>;
 export type HookifySessionBeforeForkResponse = z.infer<typeof HookifySessionBeforeForkResponseSchema>;
+export type HookifyCompactionResult = z.infer<typeof HookifyCompactionResultSchema>;
 export type HookifySessionBeforeCompactResponse = z.infer<typeof HookifySessionBeforeCompactResponseSchema>;
+export type HookifyTreeSummaryResult = z.infer<typeof HookifyTreeSummaryResultSchema>;
 export type HookifySessionBeforeTreeResponse = z.infer<typeof HookifySessionBeforeTreeResponseSchema>;
 export type HookifyResourcesDiscoverResponse = z.infer<typeof HookifyResourcesDiscoverResponseSchema>;
 export type HookifyBeforeProviderRequestResponse = z.infer<typeof HookifyBeforeProviderRequestResponseSchema>;
@@ -341,7 +566,7 @@ export type HookifyResponse =
 	| HookifyBeforeProviderRequestResponse;
 
 export const HookifyRuleConfigSchema = z.object({
-	name: z.string().min(1),
+	name: HookifyNonEmptyStringSchema,
 	enabled: z.boolean().default(true),
 	priority: z.number().int().default(0),
 	stopAfterMatch: z.boolean().default(false),
