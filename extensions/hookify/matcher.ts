@@ -1,4 +1,4 @@
-import { getCachedRegex, type Condition, type HookifyAction, type HookifyEvent, type Rule } from "./rules.js";
+import { getCachedRegex, type Condition, type HookifyEvent, type Rule } from "./rules.js";
 
 export interface MatchInput {
 	event: HookifyEvent;
@@ -7,45 +7,28 @@ export interface MatchInput {
 }
 
 export interface MatchResult {
-	action?: HookifyAction;
-	message?: string;
 	matchedRules: Rule[];
 }
 
 export function evaluateRules(rules: Rule[], input: MatchInput): MatchResult {
-	const blockingRules: Rule[] = [];
-	const warningRules: Rule[] = [];
-
-	for (const rule of rules) {
-		if (!matchesRule(rule, input)) continue;
-		if (rule.action === "block") blockingRules.push(rule);
-		else warningRules.push(rule);
-	}
-
-	if (blockingRules.length > 0) {
-		return {
-			action: "block",
-			message: combineMessages(blockingRules),
-			matchedRules: blockingRules,
-		};
-	}
-
-	if (warningRules.length > 0) {
-		return {
-			action: "warn",
-			message: combineMessages(warningRules),
-			matchedRules: warningRules,
-		};
-	}
-
-	return { matchedRules: [] };
+	return {
+		matchedRules: rules.filter((rule) => matchesRule(rule, input)),
+	};
 }
 
 function matchesRule(rule: Rule, input: MatchInput): boolean {
-	if (rule.event !== "all" && rule.event !== input.event) return false;
+	if (!matchesEvent(rule.event, input.event)) return false;
 	if (rule.toolMatcher && !matchesTool(rule.toolMatcher, input.toolName ?? "")) return false;
 	if (rule.conditions.length === 0) return false;
 	return rule.conditions.every((condition) => matchesCondition(condition, input.fields));
+}
+
+function matchesEvent(ruleEvent: HookifyEvent, inputEvent: HookifyEvent): boolean {
+	if (ruleEvent === "all" || ruleEvent === inputEvent) return true;
+	if (ruleEvent === "tool") {
+		return inputEvent === "tool" || inputEvent === "bash" || inputEvent === "file";
+	}
+	return false;
 }
 
 function matchesTool(toolMatcher: string, toolName: string): boolean {
@@ -79,8 +62,4 @@ function matchesCondition(condition: Condition, fields: Record<string, string>):
 				return false;
 			}
 	}
-}
-
-function combineMessages(rules: Rule[]): string {
-	return rules.map((rule) => `**[${rule.name}]**\n${rule.message}`.trim()).join("\n\n");
 }
