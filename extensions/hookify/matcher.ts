@@ -1,4 +1,5 @@
 import type {
+	HookifyEventName,
 	HookifyEventRuntime,
 	HookifyExecutableRule,
 	HookifyLeafPredicate,
@@ -21,7 +22,15 @@ export function evaluateRules(rules: HookifyRule[], runtime: HookifyEventRuntime
 }
 
 export function matchesRule(rule: HookifyRule, runtime: HookifyEventRuntime): boolean {
-	if (rule.on.event !== runtime.state.eventName) return false;
+	// Watch rules (on.watch) don't have on.event — match by eventName being a
+	// watch_* event. Non-watch rules require on.event to match eventName.
+	if (rule.on.watch) {
+		const watchKind = rule.on.watch.file ? "file" : rule.on.watch.process ? "process" : "web";
+		const expectedEvent = `watch_${watchKind}` as HookifyEventName;
+		if (expectedEvent !== runtime.state.eventName) return false;
+	} else {
+		if (rule.on.event !== runtime.state.eventName) return false;
+	}
 	if (rule.on.tool && !matchesTool(rule.on.tool, runtime.state.tool?.name)) return false;
 	if (!rule.when) return true;
 	return matchesPredicate(rule.when, runtime);

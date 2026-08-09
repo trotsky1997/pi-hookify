@@ -17,6 +17,7 @@ import {
 } from "./rules.js";
 import type { HookifyEventName, HookifyEventRuntime } from "./schema.js";
 import { HookifyEngine } from "./engine.js";
+import { HookifyWatcher } from "./watcher.js";
 
 const OBSERVE_ONLY_EVENTS: HookifyEventName[] = [
 	"session_start",
@@ -143,6 +144,7 @@ export default function hookify(pi: ExtensionAPI) {
 	});
 
 	const engine = new HookifyEngine(pi);
+	let watcher: HookifyWatcher | null = null;
 
 	pi.registerCommand("hookify:list", {
 		description: "List Hookify V2 YAML rules from .pi/",
@@ -199,6 +201,17 @@ export default function hookify(pi: ExtensionAPI) {
 			repository.setRuleEnabled(rule.filePath, nextEnabled);
 			notify(ctx, `${rule.name} ${nextEnabled ? "enabled" : "disabled"}`, "info");
 		},
+	});
+
+	pi.on("session_start", async (_event: any, ctx: any) => {
+		watcher?.stop();
+		watcher = new HookifyWatcher(pi, engine);
+		watcher.start(ctx.cwd, ctx);
+	});
+
+	pi.on("session_shutdown", async () => {
+		watcher?.stop();
+		watcher = null;
 	});
 
 	pi.on("input", async (event: any, ctx: any) => engine.runEvent("input", normalizeInputEvent(event), ctx) ?? { action: "continue" as const });

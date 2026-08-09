@@ -36,8 +36,23 @@ export class HookifyRuleRepository {
 			.flatMap((parsed) => {
 				if (!parsed.rule) return [];
 				if (!parsed.rule.enabled) return [];
+				if (parsed.rule.on.watch) {
+					// Watch rules match synthetic watch_* events, not pi events.
+					if (!event) return [];
+					const watchKind = parsed.rule.on.watch.file ? "file" : parsed.rule.on.watch.process ? "process" : "web";
+					return event === `watch_${watchKind}` ? [parsed.rule] : [];
+				}
 				if (event && parsed.rule.on.event !== event) return [];
 				return [parsed.rule];
+			});
+	}
+
+	loadWatchRules(): HookifyRule[] {
+		return this.getRuleFiles()
+			.map((filePath) => this.parseRuleFile(filePath))
+			.flatMap((parsed) => {
+				if (!parsed.rule || !parsed.rule.enabled) return [];
+				return parsed.rule.on.watch ? [parsed.rule] : [];
 			});
 	}
 
@@ -64,7 +79,11 @@ export class HookifyRuleRepository {
 
 	private parseRuleConfig(value: unknown, filePath: string): HookifyRule {
 		const base = HookifyRuleConfigSchema.parse(value);
-		const response = this.parseResponse(base.on.event, base.respond);
+		// Watch rules (on.watch) have no respond — skip response parsing.
+		if (base.on.watch) {
+			return { ...base, filePath };
+		}
+		const response = this.parseResponse(base.on.event!, base.respond);
 		return response === undefined
 			? { ...base, filePath }
 			: { ...base, respond: response, filePath };

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HookifyEngine } from "./engine.js";
+import { HookifyWatcher } from "./watcher.js";
 import {
   normalizeContextEvent,
   normalizeInputEvent,
@@ -312,5 +313,40 @@ describe("Hookify V2 Zod + OOP", () => {
     await engine.runEvent("input", normalizeInputEvent({ text: "stop", source: "interactive" }), ctx as never);
 
     expect(ctx.ui.statusSets).toEqual([{ key: "my-ext", value: undefined }]);
+  });
+
+
+  test("watcher: file watch triggers do effect on change", async () => {
+    const cwd = makeWorkspace("hookify-watcher-file");
+    const triggerPath = join(cwd, "trigger.txt");
+    writeFileSync(triggerPath, "initial", "utf8");
+    await writeRule(cwd, "watch-file", `name: watch-file
+enabled: true
+on:
+  watch:
+    file:
+      path: trigger.txt
+      event: any
+      debounceMs: 50
+when:
+  field: watch.path
+  op: contains
+  value: trigger
+do:
+  - kind: notify
+    text: file-changed
+`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+    const watcher = new HookifyWatcher(pi as never, engine);
+    watcher.start(cwd, ctx);
+
+    writeFileSync(triggerPath, "changed", "utf8");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    watcher.stop();
+
+    expect(ctx.ui.notifications.some((n) => n.message === "file-changed")).toBe(true);
   });
 });
