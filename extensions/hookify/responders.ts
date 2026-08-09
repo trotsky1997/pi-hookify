@@ -71,7 +71,9 @@ export class HookifyResponseBuilder {
 				return { action: "handled" as const };
 			case "transform": {
 				const text = response.textTemplate ? renderTemplate(response.textTemplate, runtime) : response.text ?? runtime.state.input?.text ?? "";
-				return { action: "transform" as const, text };
+				// Pass through replacement images (pi InputEventResult.transform.images).
+				const images = response.images ? this.renderTextOrImageBlocks(response.images, runtime) : undefined;
+				return { action: "transform" as const, text, ...(images && images.length > 0 ? { images } : {}) };
 			}
 		}
 	}

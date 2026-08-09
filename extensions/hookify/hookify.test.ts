@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HookifyEngine } from "./engine.js";
+import { HookifyWatcher } from "./watcher.js";
 import {
   normalizeContextEvent,
   normalizeInputEvent,
@@ -70,8 +71,12 @@ function makeCtx(cwd: string) {
     hasUI: true,
     ui: {
       notifications: [] as Array<{ message: string; type?: "info" | "warning" | "error" }>,
+      statusSets: [] as Array<{ key: string; value: string | undefined }>,
       notify(message: string, type?: "info" | "warning" | "error") {
         this.notifications.push({ message, type });
+      },
+      setStatus(key: string, value: string | undefined) {
+        this.statusSets.push({ key, value });
       },
       async select() {
         return undefined;
@@ -265,5 +270,83 @@ describe("Hookify V2 Zod + OOP", () => {
       replaceInstructions: true,
       label: "tree-label",
     });
+  });
+
+  test("engine transforms input text and passes through images", async () => {
+    const cwd = makeWorkspace("hookify-engine-input-images");
+    await writeRule(cwd, "transform-images", `name: transform-images\nenabled: true\non:\n  event: input\nwhen:\n  field: input.text\n  op: eq\n  value: img\ndo:\n  - kind: notify\n    text: transformed\nrespond:\n  action: transform\n  text: rewritten\n  images:\n    - type: image\n      data: aGVsbG8=\n      mimeType: image/png\n`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+
+    const result = await engine.runEvent("input", normalizeInputEvent({ text: "img", source: "interactive", images: [{ type: "image", data: "old", mimeType: "image/jpeg" }] }), ctx as never) as { action: string; text: string; images?: unknown[] };
+
+    expect(result.action).toBe("transform");
+    expect(result.text).toBe("rewritten");
+    expect(Array.isArray(result.images)).toBe(true);
+    expect((result.images![0] as { type: string; data: string; mimeType: string }).data).toBe("aGVsbG8=");
+    expect(ctx.ui.notifications).toEqual([{ message: "transformed", type: "info" }]);
+  });
+
+  test("engine set_status effect calls ctx.ui.setStatus", async () => {
+    const cwd = makeWorkspace("hookify-engine-set-status");
+    await writeRule(cwd, "status", `name: status\nenabled: true\non:\n  event: input\nwhen:\n  field: input.text\n  op: eq\n  value: start\ndo:\n  - kind: set_status\n    key: my-ext\n    text: running\nrespond:\n  action: continue\n`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+
+    await engine.runEvent("input", normalizeInputEvent({ text: "start", source: "interactive" }), ctx as never);
+
+    expect(ctx.ui.statusSets).toEqual([{ key: "my-ext", value: "running" }]);
+  });
+
+  test("engine set_status clear passes undefined", async () => {
+    const cwd = makeWorkspace("hookify-engine-set-status-clear");
+    await writeRule(cwd, "status-clear", `name: status-clear\nenabled: true\non:\n  event: input\nwhen:\n  field: input.text\n  op: eq\n  value: stop\ndo:\n  - kind: set_status\n    key: my-ext\n    clear: true\nrespond:\n  action: continue\n`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+
+    await engine.runEvent("input", normalizeInputEvent({ text: "stop", source: "interactive" }), ctx as never);
+
+    expect(ctx.ui.statusSets).toEqual([{ key: "my-ext", value: undefined }]);
+  });
+
+
+  test("watcher: file watch triggers do effect on change", async () => {
+    const cwd = makeWorkspace("hookify-watcher-file");
+    const triggerPath = join(cwd, "trigger.txt");
+    writeFileSync(triggerPath, "initial", "utf8");
+    await writeRule(cwd, "watch-file", `name: watch-file
+enabled: true
+on:
+  watch:
+    file:
+      path: trigger.txt
+      event: any
+      debounceMs: 50
+when:
+  field: watch.path
+  op: contains
+  value: trigger
+do:
+  - kind: notify
+    text: file-changed
+`);
+
+    const pi = new FakePi();
+    const engine = new HookifyEngine(pi as never, (dir) => new HookifyRuleRepository(dir));
+    const ctx = makeCtx(cwd);
+    const watcher = new HookifyWatcher(pi as never, engine);
+    watcher.start(cwd, ctx);
+
+    writeFileSync(triggerPath, "changed", "utf8");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    watcher.stop();
+
+    expect(ctx.ui.notifications.some((n) => n.message === "file-changed")).toBe(true);
   });
 });

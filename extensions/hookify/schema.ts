@@ -179,13 +179,60 @@ export const HookifyPredicateSchema: z.ZodType<HookifyPredicate> = z.lazy(() => 
 	}),
 ]));
 
+export const HOOKIFY_WATCH_EVENT_NAMES = ["watch_file", "watch_process", "watch_web"] as const;
+export type HookifyWatchEventName = (typeof HOOKIFY_WATCH_EVENT_NAMES)[number];
+
+export const HookifyFileWatchSchema = z.object({
+	/** Absolute path, or relative to cwd. */
+	path: HookifyNonEmptyStringSchema,
+	/** What change to emit on: "change" (content modified), "rename" (created/deleted/moved), or "any" (default). */
+	event: z.enum(["change", "rename", "any"]).default("any"),
+	/** Debounce ms (fs.watch can fire rapidly; default 100). */
+	debounceMs: z.number().int().positive().default(100),
+}).strict();
+
+export const HookifyProcessWatchSchema = z.object({
+	/** PID to monitor (number), or a name pattern for pgrep/tasklist. */
+	pid: z.number().int().positive().optional(),
+	name: HookifyNonEmptyStringSchema.optional(),
+	/** Emit when: "started" (pid appears), "ended" (pid disappears), or "any" (default). */
+	event: z.enum(["started", "ended", "any"]).default("any"),
+	/** Poll interval ms (default 2000). */
+	pollMs: z.number().int().positive().default(2000),
+}).strict().superRefine((v, ctx) => {
+	if (!v.pid && !v.name) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "process watch requires pid or name" });
+});
+
+export const HookifyWebWatchSchema = z.object({
+	/** URL to fetch. */
+	url: HookifyNonEmptyStringSchema,
+	/** Emit when: "status" (HTTP status changes), "content" (body hash changes), or "any" (default). */
+	event: z.enum(["status", "content", "any"]).default("any"),
+	/** Poll interval ms (default 60000). */
+	pollMs: z.number().int().positive().default(60000),
+	/** Request timeout ms (default 10000). */
+	timeoutMs: z.number().int().positive().default(10000),
+}).strict();
+
+export const HookifyWatchSchema = z.object({
+	file: HookifyFileWatchSchema.optional(),
+	process: HookifyProcessWatchSchema.optional(),
+	web: HookifyWebWatchSchema.optional(),
+}).strict().superRefine((v, ctx) => {
+	if (!v.file && !v.process && !v.web) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "watch requires one of file/process/web" });
+});
+
 export const HookifyOnSpecSchema = z.object({
-	event: HookifyEventNameSchema,
+	event: HookifyEventNameSchema.optional(),
 	tool: z.union([
 		HookifyNonEmptyStringSchema,
 		z.array(HookifyNonEmptyStringSchema).min(1),
 	]).optional(),
-}).strict();
+	watch: HookifyWatchSchema.optional(),
+}).strict().superRefine((v, ctx) => {
+	if (v.event && v.watch) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "on: specify event OR watch, not both" });
+	if (!v.event && !v.watch) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "on: requires event or watch" });
+});
 
 export type HookifyOnSpec = z.infer<typeof HookifyOnSpecSchema>;
 
@@ -195,6 +242,20 @@ export const HookifyNotifyEffectSchema = z.object({
 	text: z.string().optional(),
 	template: z.string().optional(),
 }).strict().superRefine(requireOneOf(["text", "template"], "notify effect"));
+
+export const HookifySetStatusEffectSchema = z.object({
+	kind: z.literal("set_status"),
+	/** Footer status key (ctx.ui.setStatus first arg). */
+	key: z.string(),
+	/** Status text, or a template rendered against the event runtime. */
+	text: z.string().optional(),
+	template: z.string().optional(),
+	/** Clear the status (ctx.ui.setStatus(key, undefined)). */
+	clear: z.boolean().optional(),
+}).strict().superRefine((value, ctx) => {
+	if (value.clear) return;
+	requireOneOf(["text", "template"], "set_status effect")(value, ctx);
+});
 
 export const HookifySendMessageEffectSchema = z.object({
 	kind: z.literal("send_message"),
@@ -245,6 +306,7 @@ export const HookifyEffectSchema = z.discriminatedUnion("kind", [
 	HookifyRunShellEffectSchema,
 	HookifyAskEffectSchema,
 	HookifyApprovalEffectSchema,
+	HookifySetStatusEffectSchema,
 ]);
 
 export type HookifyNotifyEffect = z.infer<typeof HookifyNotifyEffectSchema>;
@@ -253,12 +315,15 @@ export type HookifySendUserMessageEffect = z.infer<typeof HookifySendUserMessage
 export type HookifyRunShellEffect = z.infer<typeof HookifyRunShellEffectSchema>;
 export type HookifyAskEffect = z.infer<typeof HookifyAskEffectSchema>;
 export type HookifyApprovalEffect = z.infer<typeof HookifyApprovalEffectSchema>;
+export type HookifySetStatusEffect = z.infer<typeof HookifySetStatusEffectSchema>;
 export type HookifyEffect = z.infer<typeof HookifyEffectSchema>;
 
 export const HookifyTransformInputResponseSchema = z.object({
 	action: z.literal("transform"),
 	text: z.string().optional(),
 	textTemplate: z.string().optional(),
+	/** Replacement images for the input (pi InputEventResult.transform.images). */
+	images: z.array(HookifyImageContentBlockSchema).optional(),
 }).strict().superRefine(requireOneOf(["text", "textTemplate"], "transform response"));
 
 export const HookifyHandledInputResponseSchema = z.object({ action: z.literal("handled") }).strict();
@@ -645,6 +710,17 @@ export interface HookifyNormalizedEventState {
 	};
 	provider?: {
 		payload?: unknown;
+	};
+	watch?: {
+		kind: "file" | "process" | "web";
+		path?: string;
+		fsEvent?: string;
+		pid?: number;
+		name?: string;
+		procEvent?: string;
+		url?: string;
+		status?: number;
+		contentHash?: string;
 	};
 }
 

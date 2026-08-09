@@ -2,13 +2,16 @@ import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { HookifyEventName, HookifyEventRuntime, HookifyNormalizedMessage, HookifyNormalizedMessageRole } from "./schema.js";
 import { getByPath } from "./matcher.js";
 
-export function normalizeInputEvent(event: { text: string; source?: string }): HookifyEventRuntime {
+export function normalizeInputEvent(event: { text: string; source?: string; images?: unknown[] }): HookifyEventRuntime {
+	const images = Array.isArray(event.images) ? event.images : [];
 	const state = {
 		eventName: "input" as const,
 		meta: {},
 		input: {
 			text: event.text,
 			source: event.source,
+			hasImages: images.length > 0,
+			imageCount: images.length,
 		},
 	};
 	return createRuntime(event, state);
