@@ -12,6 +12,12 @@ import {
 
 const RULES_DIR = ".pi";
 const RULE_GLOB = /^hookify\..*\.local\.ya?ml$/i;
+const GLOBAL_RULES_DIR = path.join(
+	process.env.HOME || process.env.USERPROFILE || "",
+	".pi",
+	"agent",
+	"hookify",
+);
 
 export class HookifyRuleRepository {
 	constructor(private readonly cwd: string) {}
@@ -20,14 +26,27 @@ export class HookifyRuleRepository {
 		return path.join(this.cwd, RULES_DIR);
 	}
 
+	getGlobalRulesDir(): string {
+		return GLOBAL_RULES_DIR;
+	}
+
+	/**
+	 * Rule files from both global (~/.pi/agent/hookify/) and project (<cwd>/.pi/)
+	 * dirs. Global rules are loaded first; project rules override by name
+	 * (a project rule with the same `name` wins — last parsed, last matched).
+	 */
 	getRuleFiles(): string[] {
-		const dir = this.getPrimaryRulesDir();
-		if (!fs.existsSync(dir)) return [];
-		return fs
-			.readdirSync(dir, { withFileTypes: true })
-			.filter((entry: fs.Dirent) => entry.isFile() && RULE_GLOB.test(entry.name))
-			.map((entry: fs.Dirent) => path.join(dir, entry.name))
-			.sort((a: string, b: string) => a.localeCompare(b));
+		const dirs = [this.getGlobalRulesDir(), this.getPrimaryRulesDir()];
+		const files: string[] = [];
+		for (const dir of dirs) {
+			if (!fs.existsSync(dir)) continue;
+			const found = fs
+				.readdirSync(dir, { withFileTypes: true })
+				.filter((entry: fs.Dirent) => entry.isFile() && RULE_GLOB.test(entry.name))
+				.map((entry: fs.Dirent) => path.join(dir, entry.name));
+			files.push(...found);
+		}
+		return files.sort((a: string, b: string) => a.localeCompare(b));
 	}
 
 	loadRules(event?: HookifyEventName): HookifyRule[] {
