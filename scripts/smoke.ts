@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const repoRoot = "/home/aka/pi-playground/pi-hookify";
+const repoRoot = import.meta.dir.replace(/scripts$/, "");
 const workspace = mkdtempSync(join(tmpdir(), "hookify-smoke-"));
 const piBin = Bun.which("pi") ?? "pi";
 
