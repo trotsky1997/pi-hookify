@@ -196,6 +196,20 @@ export const HookifyNotifyEffectSchema = z.object({
 	template: z.string().optional(),
 }).strict().superRefine(requireOneOf(["text", "template"], "notify effect"));
 
+export const HookifySetStatusEffectSchema = z.object({
+	kind: z.literal("set_status"),
+	/** Footer status key (ctx.ui.setStatus first arg). */
+	key: z.string(),
+	/** Status text, or a template rendered against the event runtime. */
+	text: z.string().optional(),
+	template: z.string().optional(),
+	/** Clear the status (ctx.ui.setStatus(key, undefined)). */
+	clear: z.boolean().optional(),
+}).strict().superRefine((value, ctx) => {
+	if (value.clear) return;
+	requireOneOf(["text", "template"], "set_status effect")(value, ctx);
+});
+
 export const HookifySendMessageEffectSchema = z.object({
 	kind: z.literal("send_message"),
 	customType: HookifyNonEmptyStringSchema.optional(),
@@ -245,6 +259,7 @@ export const HookifyEffectSchema = z.discriminatedUnion("kind", [
 	HookifyRunShellEffectSchema,
 	HookifyAskEffectSchema,
 	HookifyApprovalEffectSchema,
+	HookifySetStatusEffectSchema,
 ]);
 
 export type HookifyNotifyEffect = z.infer<typeof HookifyNotifyEffectSchema>;
@@ -253,12 +268,15 @@ export type HookifySendUserMessageEffect = z.infer<typeof HookifySendUserMessage
 export type HookifyRunShellEffect = z.infer<typeof HookifyRunShellEffectSchema>;
 export type HookifyAskEffect = z.infer<typeof HookifyAskEffectSchema>;
 export type HookifyApprovalEffect = z.infer<typeof HookifyApprovalEffectSchema>;
+export type HookifySetStatusEffect = z.infer<typeof HookifySetStatusEffectSchema>;
 export type HookifyEffect = z.infer<typeof HookifyEffectSchema>;
 
 export const HookifyTransformInputResponseSchema = z.object({
 	action: z.literal("transform"),
 	text: z.string().optional(),
 	textTemplate: z.string().optional(),
+	/** Replacement images for the input (pi InputEventResult.transform.images). */
+	images: z.array(HookifyImageContentBlockSchema).optional(),
 }).strict().superRefine(requireOneOf(["text", "textTemplate"], "transform response"));
 
 export const HookifyHandledInputResponseSchema = z.object({ action: z.literal("handled") }).strict();

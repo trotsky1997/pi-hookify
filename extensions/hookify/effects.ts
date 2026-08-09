@@ -37,6 +37,16 @@ export class HookifyEffectExecutor {
 				this.notify(ctx, text, effect.level ?? "info");
 				return {};
 			}
+			case "set_status": {
+				if (!ctx?.hasUI || typeof ctx.ui?.setStatus !== "function") return {};
+				if (effect.clear) {
+					ctx.ui.setStatus(effect.key, undefined);
+				} else {
+					const text = renderTemplate(effect.template ?? effect.text ?? "", runtime);
+					ctx.ui.setStatus(effect.key, text);
+				}
+				return {};
+			}
 			case "send_message": {
 				const content = renderTemplate(effect.template ?? effect.content ?? rule.name, runtime);
 				this.pi.sendMessage({
